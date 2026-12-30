@@ -1,0 +1,45 @@
+name: Release
+# A pull request runs this too, on purpose: the trusted machines must refuse it.
+# Once you have seen that, delete the pull_request line, or every pull request will fail or wait here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions: {}
+jobs:
+  pull-request-side:
+    runs-on: demo-linux-2vcpu
+    timeout-minutes: 15
+    steps:
+      - name: Save and restore a file
+        run: |
+          curl -sf "$CACHE_URL/marker" && echo " <- left by an earlier job" || echo "cache miss"
+          echo "untrusted" > marker
+          curl -sf -T marker "$CACHE_URL/marker" || echo "already saved"
+          test "$(curl -sf "$CACHE_URL/marker")" = untrusted
+      - name: A saved file can't be replaced
+        run: |
+          echo "changed" > changed
+          if curl -sf -T changed "$CACHE_URL/marker"; then echo "::error::replaced a cached file"; exit 1; fi
+          test "$(curl -sf "$CACHE_URL/marker")" = untrusted
+      - name: A large file survives the trip
+        run: |
+          key=big-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          head -c 200000000 /dev/urandom > big && curl -sf -T big "$CACHE_URL/$key"
+          curl -sf "$CACHE_URL/$key" | cmp - big && echo "200 MB, identical"
+  release:
+    runs-on: demo-linux-2vcpu-trusted
+    timeout-minutes: 15
+    steps:
+      - name: The cache is ours alone
+        run: |
+          found=$(curl -sf "$CACHE_URL/marker" || echo none)
+          echo "trusted cache holds: $found"
+          test "$found" != untrusted
+          echo "trusted" > marker
+          curl -sf -T marker "$CACHE_URL/marker" || echo "already saved"
+      - name: Not even an "always" step may run for a pull request
+        if: always()
+        run: |
+          echo "this step ran for a $GITHUB_EVENT_NAME"
+          test "$GITHUB_EVENT_NAME" = push

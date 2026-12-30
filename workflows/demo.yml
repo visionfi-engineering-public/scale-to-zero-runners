@@ -1,0 +1,36 @@
+name: Demo
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: How many jobs, as a JSON list
+        default: '[1]'
+      seconds:
+        description: How long each job runs
+        default: '30'
+permissions: {}
+jobs:
+  hello:
+    runs-on: demo-linux-2vcpu
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: ${{ fromJSON(inputs.jobs) }}
+    steps:
+      - name: Fresh every time
+        run: |
+          test ! -e /tmp/seen && touch /tmp/seen
+          echo "job ${{ matrix.n }} on $(hostname), $(nproc) CPUs visible, id $(id -u)"
+      - name: The VM's identity and the scheduler are out of reach
+        run: |
+          for address in 169.254.169.254:80 10.10.0.2:8080; do  # 10.10.0.2 is the scheduler
+            if timeout 5 bash -c "exec 3<>/dev/tcp/${address/://}" 2>/dev/null; then
+              echo "::error::a job can reach $address"; exit 1
+            fi
+          done
+          curl -sf -m 10 -o /dev/null https://github.com && echo "blocked inside, open outside"
+      - name: Work
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
+        run: sleep "$SECONDS_TO_RUN"
