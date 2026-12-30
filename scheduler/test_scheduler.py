@@ -1,4 +1,5 @@
-import unittest
+import unittest, urllib.error
+from unittest import mock
 import scheduler as s
 
 
@@ -74,6 +75,40 @@ class QueuedJobs(unittest.TestCase):
     def test_a_job_that_also_wants_another_label_is_not_ours(self):
         plain = next(iter(s.GROUPS.values()))["label"]
         self.assertEqual(list(self.waiting("push", "main", [plain, "gpu"]).values()), [0, 0])
+
+
+class DeleteVm(unittest.TestCase):
+    """GitHub has two runners on the VM "a". `answer` is what it does when asked to remove one."""
+    def delete(self, answer):
+        s.draining.clear()
+        asked = []
+
+        def github(path, method="GET", body=None):
+            if method == "GET":
+                return {"runners": [{"id": 1, "name": "a-1"}, {"id": 2, "name": "a-2"}, {"id": 3, "name": "b-1"}]}
+            self.assertIn("a", s.draining)  # the broker must already be refusing it
+            asked.append(path.rsplit("/", 1)[1])
+            if answer:
+                raise answer
+        with mock.patch.multiple(s, github=github, google_token=lambda: "t"), mock.patch.object(s, "call") as google:
+            s.delete_vm("ci-untrusted", "a", "url-of-a")
+        return google.called, "a" in s.draining, asked
+
+    def http(self, code):
+        return urllib.error.HTTPError("", code, "", None, None)
+
+    def test_runners_go_first_and_only_its_own(self):
+        self.assertEqual(self.delete(None), (True, True, ["1", "2"]))
+
+    def test_a_runner_that_is_already_gone_is_fine(self):
+        self.assertEqual(self.delete(self.http(404)), (True, True, ["1", "2"]))
+
+    def test_a_vm_that_just_took_a_job_stays_in_use(self):
+        self.assertEqual(self.delete(self.http(422)), (False, False, ["1"]))
+
+    def test_a_vm_stays_in_use_when_github_does_not_answer(self):
+        self.assertEqual(self.delete(TimeoutError()), (False, False, ["1"]))
+        self.assertEqual(self.delete(urllib.error.URLError("no network")), (False, False, ["1"]))
 
 
 if __name__ == "__main__":

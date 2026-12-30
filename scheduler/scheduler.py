@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     import jwt  # Ubuntu packages python3-jwt and python3-cryptography
 except ImportError:
-    jwt = None  # the tests exercise only decide(), which needs no keys
+    jwt = None  # the tests make no real calls, so they need no keys
 
 E = os.environ.get
 PROJECT, REGION, REPO, APP_ID = E("PROJECT"), E("REGION"), E("REPO"), E("APP_ID")
@@ -151,16 +151,20 @@ def delete_vm(group, name, url):
     """Unregister a VM's runners, then delete it, so GitHub can't give a job to a dying VM."""
     with lock:
         draining[name] = time.time()  # from now on the broker refuses this VM
-    for r in runners():
-        if r["name"].startswith(name + "-"):
-            try:
-                github(f"actions/runners/{r['id']}", "DELETE")
-            except urllib.error.HTTPError as e:
-                if e.code != 404:  # 422: it took a job a moment ago, so the VM stays
-                    with lock:
-                        draining.pop(name, None)
-                    print(f"{name}: kept, GitHub answered {e.code}", flush=True)
-                    return
+    try:
+        for r in runners():
+            if r["name"].startswith(name + "-"):
+                try:
+                    github(f"actions/runners/{r['id']}", "DELETE")
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:  # 404: already gone
+                        raise
+    except Exception as e:  # 422: it took a job a moment ago. Or GitHub didn't answer. The VM stays.
+        with lock:
+            draining.pop(name, None)
+        print(f"{name}: kept, {e!r}", flush=True)
+        return
+    # If this call fails, the broker goes on refusing the VM: Google may be deleting it already.
     call(MIGS + group + "/deleteInstances", google_token(), "POST", {"instances": [url]})
 
 
